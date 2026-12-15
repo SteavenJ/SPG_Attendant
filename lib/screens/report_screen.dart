@@ -180,8 +180,14 @@ class ReportScreen extends StatefulWidget {
     return 'Rp $formatted';
   }
 
-  static String _escapeCsvCell(String value) {
-    if (value.contains(',') || value.contains('"') || value.contains('\n')) {
+  static String _escapeCsvCell(String value, {String delimiter = ','}) {
+    if (delimiter == '\t') {
+      return value.replaceAll(RegExp(r'[\t\r\n]+'), ' ');
+    }
+    if (value.contains(delimiter) ||
+        value.contains('"') ||
+        value.contains('\n') ||
+        value.contains('\r')) {
       return '"${value.replaceAll('"', '""')}"';
     }
     return value;
@@ -247,15 +253,30 @@ class ReportScreen extends StatefulWidget {
     return lines.join('\n');
   }
 
-  /// Menghasilkan CSV rekap insentif SPG (Admin) yang aman terhadap karakter koma/kutip.
+  /// Menghasilkan CSV/TSV rekap insentif SPG (Admin) sesuai pemisah (`,`, `;`, atau `\t`).
   static String formatAdminIncentiveCsv(
     List<Map<String, dynamic>> rows,
-    String periode,
-  ) {
+    String periode, {
+    String delimiter = ',',
+  }) {
+    const headers = [
+      'Rank',
+      'ID SPG',
+      'Nama SPG',
+      'Toko',
+      'Transaksi',
+      'Omset (Rp)',
+      'Pencapaian Toko (%)',
+      'Rate Value (%)',
+      'Insentif Value (Rp)',
+      'Qty OS',
+      'Qty NH',
+      'Qty Sofa',
+      'Insentif Qty (Rp)',
+      'Total Insentif (Rp)',
+    ];
     final buf = StringBuffer();
-    buf.writeln(
-      'Rank,ID SPG,Nama SPG,Toko,Transaksi,Omset (Rp),Pencapaian Toko (%),Rate Value (%),Insentif Value (Rp),Qty OS,Qty NH,Qty Sofa,Insentif Qty (Rp),Total Insentif (Rp)',
-    );
+    buf.writeln(headers.join(delimiter));
     for (int i = 0; i < rows.length; i++) {
       final r = rows[i];
       final rate = (r['rate'] as num?)?.toDouble() ?? 0.0;
@@ -263,9 +284,9 @@ class ReportScreen extends StatefulWidget {
       final storePct = ((r['storePct'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(1);
       final cells = [
         '${i + 1}',
-        _escapeCsvCell((r['empId'] ?? '').toString()),
-        _escapeCsvCell((r['name'] ?? '').toString()),
-        _escapeCsvCell((r['toko'] ?? '').toString()),
+        _escapeCsvCell((r['empId'] ?? '').toString(), delimiter: delimiter),
+        _escapeCsvCell((r['name'] ?? '').toString(), delimiter: delimiter),
+        _escapeCsvCell((r['toko'] ?? '').toString(), delimiter: delimiter),
         '${r['txCount'] ?? 0}',
         '${r['salesAmount'] ?? 0}',
         storePct,
@@ -277,7 +298,7 @@ class ReportScreen extends StatefulWidget {
         '${r['qtyIncentiveRp'] ?? 0}',
         '${r['totalIncentiveRp'] ?? 0}',
       ];
-      buf.writeln(cells.join(','));
+      buf.writeln(cells.join(delimiter));
     }
     return buf.toString();
   }
@@ -3204,60 +3225,146 @@ class _ReportScreenState extends State<ReportScreen>
   }
 
   void _showAdminCsvExportDialog(List<Map<String, dynamic>> rows, String periode) {
-    final csv = ReportScreen.formatAdminIncentiveCsv(rows, periode);
+    String selectedDelimiter = '\t';
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.table_chart_outlined, color: Color(0xFF10B981)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Export CSV Insentif ($periode)',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final formattedText = ReportScreen.formatAdminIncentiveCsv(
+            rows,
+            periode,
+            delimiter: selectedDelimiter,
+          );
+          final bool isTab = selectedDelimiter == '\t';
+          final String hintText = isTab
+              ? 'Tinggal Salin lalu Ctrl+V (Paste) di Excel atau Google Sheets — semua kolom langsung rapi.'
+              : (selectedDelimiter == ';'
+                  ? 'Format CSV dengan pemisah titik koma (;), cocok untuk Excel regional Indonesia.'
+                  : 'Format CSV standar dengan pemisah koma (,), cocok untuk impor Google Sheets / Excel US.');
+          final String copyButtonLabel = isTab ? 'Salin untuk Excel/Sheets' : 'Salin CSV';
+
+          Widget buildChip(String delimiterVal, String label) {
+            final selected = selectedDelimiter == delimiterVal;
+            return ChoiceChip(
+              label: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                  color: selected
+                      ? Colors.white
+                      : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                ),
+              ),
+              selected: selected,
+              selectedColor: const Color(0xFF10B981),
+              backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+              side: BorderSide.none,
+              onSelected: (_) {
+                setDialogState(() {
+                  selectedDelimiter = delimiterVal;
+                });
+              },
+            );
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.table_chart_outlined, color: Color(0xFF10B981)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Export Rekap Insentif ($periode)',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      buildChip('\t', 'Excel / Sheets (Tab)'),
+                      buildChip(';', 'CSV Titik Koma (;)'),
+                      buildChip(',', 'CSV Koma (,)'),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    hintText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isDark ? Colors.white12 : Colors.grey.shade300,
+                        ),
+                      ),
+                      child: SingleChildScrollView(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: SelectableText(
+                            formattedText,
+                            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              csv,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Tutup'),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF10B981),
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: csv));
-              if (!ctx.mounted) return;
-              Navigator.of(ctx).pop();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Data CSV rekap insentif disalin ke clipboard!'),
-                    backgroundColor: Color(0xFF10B981),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy_rounded, size: 16),
-            label: const Text('Salin CSV'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Tutup'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: formattedText));
+                  if (!ctx.mounted) return;
+                  Navigator.of(ctx).pop();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          isTab
+                              ? 'Data rekap siap paste ke Excel/Sheets disalin!'
+                              : 'Data CSV rekap insentif disalin ke clipboard!',
+                        ),
+                        backgroundColor: const Color(0xFF10B981),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: Text(copyButtonLabel),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
