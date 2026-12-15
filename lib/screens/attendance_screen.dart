@@ -25,6 +25,51 @@ class AttendanceScreen extends StatefulWidget {
     required this.storageService,
   });
 
+  static List<DailyAttendanceLog> filterMonthlyLogs(
+    List<DailyAttendanceLog> logs, {
+    required String filterStatus,
+    DateTime? referenceToday,
+    bool includeFuture = false,
+  }) {
+    final now = referenceToday ?? DateTime.now();
+    final todayZero = DateTime(now.year, now.month, now.day);
+
+    Iterable<DailyAttendanceLog> filtered = logs;
+    if (!includeFuture) {
+      filtered = filtered.where((l) {
+        final logDay = DateTime(l.date.year, l.date.month, l.date.day);
+        return !logDay.isAfter(todayZero);
+      });
+    }
+
+    if (filterStatus == 'hadir') {
+      filtered = filtered.where((l) => l.hours > 0 || l.clockInTime != null);
+    } else if (filterStatus == 'libur') {
+      filtered = filtered.where((l) => l.hours == 0 && l.clockInTime == null);
+    }
+
+    return filtered.toList();
+  }
+
+  static String formatDuration(
+    double hours, {
+    required bool isIndo,
+    bool isOngoing = false,
+  }) {
+    final totalMins = (hours * 60).round();
+    final h = totalMins ~/ 60;
+    final m = totalMins % 60;
+    String text;
+    if (isIndo) {
+      text = h > 0 ? '$h Jam $m Mnt' : '$m Menit';
+      if (isOngoing) text = '$text (Aktif)';
+    } else {
+      text = h > 0 ? '${h}h ${m}m' : '${m}m';
+      if (isOngoing) text = '$text (Active)';
+    }
+    return text;
+  }
+
   @override
   State<AttendanceScreen> createState() => _AttendanceScreenState();
 }
@@ -872,16 +917,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       statusIcon = Icons.access_time_rounded;
     }
 
-    String durationText = '-';
-    if (_todayStatus.todayHours > 0) {
-      final totalMins = (_todayStatus.todayHours * 60).round();
-      final h = totalMins ~/ 60;
-      final m = totalMins % 60;
-      durationText = h > 0 ? '$h Jam $m Mnt' : '$m Menit';
-      if (isOngoing) {
-        durationText = '$durationText (${_t('Active')})';
-      }
-    }
+    final bool isIndo = MyApp.of(context)?.isIndonesian ?? false;
+    final String durationText = _todayStatus.todayHours > 0
+        ? AttendanceScreen.formatDuration(
+            _todayStatus.todayHours,
+            isIndo: isIndo,
+            isOngoing: isOngoing,
+          )
+        : '-';
 
     return Container(
       width: double.infinity,
@@ -1676,13 +1719,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     bool isDark = Theme.of(context).brightness == Brightness.dark;
     bool isIndo = MyApp.of(context)?.isIndonesian ?? false;
 
-    List<DailyAttendanceLog> filteredLogs = _monthlySummary.dailyLogs;
-    if (_monthlyFilterStatus == 'hadir') {
-      filteredLogs = filteredLogs.where((l) => l.hours > 0 || l.clockInTime != null).toList();
-    } else if (_monthlyFilterStatus == 'libur') {
-      filteredLogs = filteredLogs.where((l) => l.hours == 0 && l.clockInTime == null).toList();
-    }
-    // Tampilkan hari terbaru di posisi teratas
+    final elapsedAllLogs = AttendanceScreen.filterMonthlyLogs(
+      _monthlySummary.dailyLogs,
+      filterStatus: 'all',
+    );
+    final elapsedAttendedCount = elapsedAllLogs
+        .where((l) => l.hours > 0 || l.clockInTime != null)
+        .length;
+    final elapsedAbsentCount = elapsedAllLogs.length - elapsedAttendedCount;
+
+    final filteredLogs = AttendanceScreen.filterMonthlyLogs(
+      _monthlySummary.dailyLogs,
+      filterStatus: _monthlyFilterStatus,
+    );
+    // Tampilkan hari terbaru (Hari Ini) di posisi teratas tanpa tanggal masa depan
     final displayLogs = filteredLogs.reversed.toList();
 
     return Column(
@@ -1849,19 +1899,19 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           child: Row(
             children: [
               _buildMonthlyFilterChip(
-                label: '${_t('All Days')} (${_monthlySummary.totalDaysInMonth})',
+                label: '${_t('All Days')} (${elapsedAllLogs.length})',
                 filterKey: 'all',
                 isDark: isDark,
               ),
               const SizedBox(width: 8),
               _buildMonthlyFilterChip(
-                label: '${_t('Attended Days')} (${_monthlySummary.daysPresent})',
+                label: '${_t('Attended Days')} ($elapsedAttendedCount)',
                 filterKey: 'hadir',
                 isDark: isDark,
               ),
               const SizedBox(width: 8),
               _buildMonthlyFilterChip(
-                label: '${_t('Days Off / Absent')} (${_monthlySummary.totalDaysInMonth - _monthlySummary.daysPresent})',
+                label: '${_t('Days Off / Absent')} ($elapsedAbsentCount)',
                 filterKey: 'libur',
                 isDark: isDark,
               ),

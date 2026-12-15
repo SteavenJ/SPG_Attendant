@@ -175,4 +175,96 @@ void main() {
     ));
     expect(find.text('Location Not Detected'), findsOneWidget);
   });
+
+  test('filterMonthlyLogs excludes future dates and counts only elapsed absent days', () {
+    final today = DateTime(2026, 12, 15);
+    final logs = [
+      DailyAttendanceLog(date: DateTime(2026, 12, 14), weekday: 1, hours: 9.1, clockInTime: '2026-12-14 08:21:56', status: 'Hadir (Selesai)'),
+      DailyAttendanceLog(date: DateTime(2026, 12, 9), weekday: 3, hours: 0.0, status: 'Tidak Ada Absen'),
+      DailyAttendanceLog(date: DateTime(2026, 12, 15), weekday: 2, hours: 1.7, clockInTime: '2026-12-15 08:16:27', status: 'Sedang Aktif', isOngoing: true),
+      DailyAttendanceLog(date: DateTime(2026, 12, 16), weekday: 3, hours: 0.0, status: 'Mendatang'),
+      DailyAttendanceLog(date: DateTime(2026, 12, 31), weekday: 4, hours: 0.0, status: 'Mendatang'),
+    ];
+
+    final allElapsed = AttendanceScreen.filterMonthlyLogs(
+      logs,
+      filterStatus: 'all',
+      referenceToday: today,
+    );
+    expect(allElapsed.length, 3);
+    expect(allElapsed.any((l) => l.date.day == 16 || l.date.day == 31), isFalse);
+
+    final absentElapsed = AttendanceScreen.filterMonthlyLogs(
+      logs,
+      filterStatus: 'libur',
+      referenceToday: today,
+    );
+    expect(absentElapsed.length, 1);
+    expect(absentElapsed.first.date.day, 9);
+  });
+
+  test('formatDuration respects ENG and IND language modes', () {
+    expect(
+      AttendanceScreen.formatDuration(1 + 44 / 60.0, isIndo: false, isOngoing: true),
+      '1h 44m (Active)',
+    );
+    expect(
+      AttendanceScreen.formatDuration(1 + 44 / 60.0, isIndo: true, isOngoing: true),
+      '1 Jam 44 Mnt (Aktif)',
+    );
+    expect(
+      AttendanceScreen.formatDuration(0.5, isIndo: false, isOngoing: false),
+      '30m',
+    );
+    expect(
+      AttendanceScreen.formatDuration(0.5, isIndo: true, isOngoing: false),
+      '30 Menit',
+    );
+  });
+
+  testWidgets('Monthly View hides future dates and does not count them in Days Off / Absent',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    final todayZero = DateTime(now.year, now.month, now.day);
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    final logs = List.generate(daysInMonth, (i) {
+      final d = DateTime(now.year, now.month, i + 1);
+      final isFuture = d.isAfter(todayZero);
+      final isToday = d.day == now.day;
+      return DailyAttendanceLog(
+        date: d,
+        weekday: d.weekday,
+        hours: isToday ? 2.0 : 0.0,
+        clockInTime: isToday ? '2026-12-15 08:16:00' : null,
+        status: isFuture ? 'Mendatang' : (isToday ? 'Sedang Aktif' : 'Tidak Ada Absen'),
+        isOngoing: isToday,
+      );
+    });
+
+    when(() => mockStorageService.getMonthlyAttendanceSummary(any(), targetMonth: any(named: 'targetMonth')))
+        .thenAnswer((_) async => MonthlyAttendanceSummary(
+              period: '${now.year}-${now.month.toString().padLeft(2, '0')}',
+              year: now.year,
+              month: now.month,
+              totalDaysInMonth: daysInMonth,
+              standardWorkingDays: 26,
+              totalHours: 2.0,
+              daysPresent: 1,
+              avgHoursPerDay: 2.0,
+              attendancePercentage: 3.8,
+              dailyLogs: logs,
+            ));
+
+    await tester.pumpWidget(createWidgetUnderTest());
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Monthly View'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Monthly View'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('All Days (${now.day})'), findsOneWidget);
+    expect(find.text('Attended Days (1)'), findsOneWidget);
+    expect(find.text('Days Off / Absent (${now.day - 1})'), findsOneWidget);
+  });
 }
