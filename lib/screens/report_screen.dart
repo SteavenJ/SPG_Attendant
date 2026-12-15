@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -280,6 +281,102 @@ class ReportScreen extends StatefulWidget {
     return buf.toString();
   }
 
+  /// Memeriksa apakah entri penjualan termasuk dalam bulan target (`YYYY-MM`).
+  static bool isSalesItemInMonth(
+    Map<String, dynamic> itemMap,
+    String targetMonth,
+  ) {
+    final itemPeriode = itemMap['periode']?.toString().trim() ?? '';
+    final rawDate =
+        itemMap['tanggal']?.toString() ?? itemMap['timestamp']?.toString() ?? '';
+    return itemPeriode.isNotEmpty
+        ? itemPeriode == targetMonth
+        : rawDate.startsWith(targetMonth);
+  }
+
+  /// Menghitung komposisi omset per brand (`Lawrence`, `Superbed`, `Sofa`, `Bedding`).
+  static Map<String, dynamic> computeBrandRevenueBreakdown(
+    List<dynamic> salesList, {
+    required String targetMonth,
+    required String empId,
+    required bool isAdmin,
+  }) {
+    int lawTotal = 0;
+    int sbTotal = 0;
+    int sofaTotal = 0;
+    int bedTotal = 0;
+
+    for (final rawItem in salesList) {
+      if (rawItem is! Map) continue;
+      final itemMap = Map<String, dynamic>.from(rawItem);
+      final itemId = itemMap['id']?.toString().trim() ?? '';
+      if (!isSalesItemInMonth(itemMap, targetMonth)) continue;
+      if (!isAdmin && itemId != empId) continue;
+
+      lawTotal += (itemMap['lawValue'] as num?)?.toInt() ?? 0;
+      sbTotal += (itemMap['sbValue'] as num?)?.toInt() ?? 0;
+      sofaTotal += (itemMap['sofaValue'] as num?)?.toInt() ?? 0;
+      bedTotal += (itemMap['bedValue'] as num?)?.toInt() ?? 0;
+    }
+
+    final total = lawTotal + sbTotal + sofaTotal + bedTotal;
+    final defs = <Map<String, dynamic>>[
+      {
+        'key': 'lawrence',
+        'name': 'Lawrence',
+        'amount': lawTotal,
+        'color': const Color(0xFFF59E0B),
+      },
+      {
+        'key': 'superbed',
+        'name': 'Superbed',
+        'amount': sbTotal,
+        'color': const Color(0xFF2563EB),
+      },
+      {
+        'key': 'sofa',
+        'name': 'Sofa',
+        'amount': sofaTotal,
+        'color': const Color(0xFF10B981),
+      },
+      {
+        'key': 'bedding',
+        'name': 'Bedding',
+        'amount': bedTotal,
+        'color': const Color(0xFF8B5CF6),
+      },
+    ];
+
+    final slices = <Map<String, dynamic>>[];
+    if (total > 0) {
+      for (final d in defs) {
+        final amount = d['amount'] as int;
+        if (amount <= 0) continue;
+        slices.add({
+          'key': d['key'],
+          'name': d['name'],
+          'amount': amount,
+          'percentage': (amount / total) * 100.0,
+          'color': d['color'],
+        });
+      }
+      slices.sort(
+        (a, b) => (b['amount'] as int).compareTo(a['amount'] as int),
+      );
+    }
+
+    return {
+      'total': total,
+      'amounts': <String, int>{
+        'lawrence': lawTotal,
+        'superbed': sbTotal,
+        'sofa': sofaTotal,
+        'bedding': bedTotal,
+      },
+      'slices': slices,
+    };
+  }
+
   /// Membangun daftar tag ringkasan produk & No. SO untuk kartu riwayat penjualan.
   static List<Map<String, dynamic>> buildTransactionSummaryTags(
     Map<String, dynamic> itemMap,
@@ -515,13 +612,8 @@ class _ReportScreenState extends State<ReportScreen>
   /// Menghitung jumlah unit berdasarkan nomor SO (1 SO = 1 unit).
   int _countSoUnits(String? rawNoSo) => ReportScreen.extractSoTokens(rawNoSo).length;
 
-  bool _isItemInMonth(Map<String, dynamic> itemMap, String targetMonth) {
-    final itemPeriode = itemMap['periode']?.toString().trim() ?? '';
-    final rawDate = itemMap['tanggal']?.toString() ?? itemMap['timestamp']?.toString() ?? '';
-    return itemPeriode.isNotEmpty
-        ? itemPeriode == targetMonth
-        : rawDate.startsWith(targetMonth);
-  }
+  bool _isItemInMonth(Map<String, dynamic> itemMap, String targetMonth) =>
+      ReportScreen.isSalesItemInMonth(itemMap, targetMonth);
 
   int _extractTxTotal(Map<String, dynamic> itemMap) {
     return (itemMap['total'] as num?)?.toInt() ??
@@ -2329,6 +2421,245 @@ class _ReportScreenState extends State<ReportScreen>
     );
   }
 
+  Widget _buildBrandCompositionChartCard({
+    required bool isDark,
+    required bool isAdmin,
+    required String periode,
+  }) {
+    final empId = _idController.text.trim();
+    final breakdown = ReportScreen.computeBrandRevenueBreakdown(
+      _currentMonthSalesList,
+      targetMonth: periode,
+      empId: empId,
+      isAdmin: isAdmin,
+    );
+    final int total = breakdown['total'] as int;
+    final List<Map<String, dynamic>> slices =
+        breakdown['slices'] as List<Map<String, dynamic>>;
+    final currShort = _formatShortMonthPeriod(periode);
+    final cardColor = Theme.of(context).cardColor;
+
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFF6366F1).withValues(alpha: 0.35),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF6366F1).withValues(alpha: 0.08),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: isDark
+                    ? [const Color(0xFF312E81), const Color(0xFF1E1B4B)]
+                    : [const Color(0xFF6366F1), const Color(0xFF4F46E5)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.pie_chart_rounded, color: Colors.white, size: 18),
+                      SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'KOMPOSISI OMSET BRAND',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    currShort,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: total <= 0 || slices.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Text(
+                        'Belum ada data omset brand pada periode $currShort.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 132,
+                        height: 132,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            PieChart(
+                              PieChartData(
+                                sectionsSpace: 2.5,
+                                centerSpaceRadius: 34,
+                                startDegreeOffset: -90,
+                                sections: slices.map((s) {
+                                  final pct = s['percentage'] as double;
+                                  return PieChartSectionData(
+                                    color: s['color'] as Color,
+                                    value: (s['amount'] as int).toDouble(),
+                                    radius: 26,
+                                    showTitle: pct >= 12.0,
+                                    title: '${pct.toStringAsFixed(0)}%',
+                                    titleStyle: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white,
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '${slices.length}',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDark ? Colors.white : const Color(0xFF1E293B),
+                                  ),
+                                ),
+                                Text(
+                                  'Brand',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: slices.map((s) {
+                            final color = s['color'] as Color;
+                            final name = s['name'] as String;
+                            final amount = s['amount'] as int;
+                            final pct = (s['percentage'] as double).toStringAsFixed(1);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          name,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: isDark ? Colors.white : const Color(0xFF1E293B),
+                                          ),
+                                        ),
+                                        Text(
+                                          'Rp ${_formatCurrency(amount)}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: isDark
+                                                ? Colors.grey.shade400
+                                                : Colors.grey.shade600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: color.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '$pct%',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: color,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildIncentiveCard({
     required bool isDark,
     required bool isAdmin,
@@ -3708,6 +4039,14 @@ class _ReportScreenState extends State<ReportScreen>
 
               // KARTU QUANTITY PRODUK TERJUAL BULAN BERJALAN
               _buildMonthlyQtyCard(
+                isDark: isDark,
+                isAdmin: isAdmin,
+                periode: periode,
+              ),
+              const SizedBox(height: 16),
+
+              // KARTU GRAFIK KOMPOSISI OMSET PER BRAND
+              _buildBrandCompositionChartCard(
                 isDark: isDark,
                 isAdmin: isAdmin,
                 periode: periode,
