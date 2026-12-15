@@ -70,6 +70,29 @@ class ReportScreen extends StatefulWidget {
     return qty.toString().replaceAll(RegExp(r'\.?0+$'), '');
   }
 
+  /// Menghitung estimasi omset harian (run-rate) pada sisa hari bulan berjalan.
+  static Map<String, int> computeDailyRunRate({
+    required int neededAmount,
+    required int target100Amount,
+    required int actualAmount,
+    DateTime? referenceDate,
+  }) {
+    final now = referenceDate ?? DateTime.now();
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    final remainingDays = (daysInMonth - now.day + 1).clamp(1, daysInMonth);
+    final clampedNeeded = neededAmount > 0 ? neededAmount : 0;
+    final dailyForNextTier = (clampedNeeded / remainingDays).ceil();
+    final safeTarget = target100Amount > 0 ? target100Amount : 0;
+    final shortageTo100 = (safeTarget - actualAmount).clamp(0, safeTarget);
+    final dailyFor100 = (shortageTo100 / remainingDays).ceil();
+    return {
+      'remainingDays': remainingDays,
+      'dailyForNextTier': dailyForNextTier,
+      'shortageTo100': shortageTo100,
+      'dailyFor100': dailyFor100,
+    };
+  }
+
   /// Membangun daftar tag ringkasan produk & No. SO untuk kartu riwayat penjualan.
   static List<Map<String, dynamic>> buildTransactionSummaryTags(
     Map<String, dynamic> itemMap,
@@ -2554,6 +2577,32 @@ class _ReportScreenState extends State<ReportScreen>
               ),
               if (nextThresholdPct != null) ...[
                 const SizedBox(height: 6),
+                Builder(
+                  builder: (context) {
+                    final runRate = ReportScreen.computeDailyRunRate(
+                      neededAmount: neededStoreRp,
+                      target100Amount: storeTarget,
+                      actualAmount: storeActual,
+                    );
+                    final remDays = runRate['remainingDays'] ?? 1;
+                    final dailyNext = runRate['dailyForNextTier'] ?? 0;
+                    final daily100 = runRate['dailyFor100'] ?? 0;
+                    final extra100 = (storePct < 100.0 && nextThresholdPct != 100.0 && daily100 > 0)
+                        ? ' • Target 100%: ${_formatRp(daily100)}/hari'
+                        : '';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Rata-rata ± ${_formatRp(dailyNext)}/hari di sisa $remDays hari$extra100',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? Colors.blue.shade300 : const Color(0xFF2563EB),
+                        ),
+                      ),
+                    );
+                  },
+                ),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
@@ -3490,17 +3539,32 @@ class _ReportScreenState extends State<ReportScreen>
               const SizedBox(height: 12),
               ...leaderboardList.map((item) {
                 final rank = item['rank'] ?? 0;
-                final toko = item['toko'] ?? '-';
+                final toko = (item['toko'] ?? '-').toString();
+                final myStoreUpper = !isAdmin
+                    ? (personal?['toko']?.toString().trim().toUpperCase() ?? '')
+                    : '';
+                final bool isMyStore =
+                    myStoreUpper.isNotEmpty && toko.trim().toUpperCase() == myStoreUpper;
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                   decoration: BoxDecoration(
-                    color: cardColor,
+                    color: isMyStore
+                        ? (isDark
+                            ? const Color(0xFF1E3A8A).withValues(alpha: 0.45)
+                            : const Color(0xFFEFF6FF))
+                        : cardColor,
                     borderRadius: BorderRadius.circular(14),
+                    border: isMyStore
+                        ? Border.all(
+                            color: const Color(0xFF2563EB).withValues(alpha: 0.65),
+                            width: 1.5,
+                          )
+                        : null,
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.02),
+                        color: Colors.black.withValues(alpha: 0.02),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       ),
@@ -3512,25 +3576,59 @@ class _ReportScreenState extends State<ReportScreen>
                         width: 32,
                         height: 32,
                         decoration: BoxDecoration(
-                          color: Colors.grey.withOpacity(0.12),
+                          color: isMyStore
+                              ? const Color(0xFF2563EB)
+                              : Colors.grey.withValues(alpha: 0.12),
                           shape: BoxShape.circle,
                         ),
                         child: Center(
                           child: Text(
                             '$rank',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: isMyStore ? Colors.white : null,
+                            ),
                           ),
                         ),
                       ),
                       const SizedBox(width: 14),
-                      const Icon(Icons.storefront_outlined, size: 20, color: Colors.grey),
+                      Icon(
+                        isMyStore ? Icons.storefront_rounded : Icons.storefront_outlined,
+                        size: 20,
+                        color: isMyStore ? const Color(0xFF2563EB) : Colors.grey,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           toko,
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: isMyStore ? FontWeight.bold : FontWeight.w600,
+                            color: isMyStore
+                                ? (isDark ? Colors.white : const Color(0xFF1E3A8A))
+                                : null,
+                          ),
                         ),
                       ),
+                      if (isMyStore) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Toko Anda',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? Colors.blue.shade200 : const Color(0xFF1D4ED8),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       if (isAdmin && (item['percentage'] != null || item['persentase'] != null)) ...[
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
