@@ -63,6 +63,80 @@ class ReportScreen extends StatefulWidget {
     required this.storageService,
   });
 
+  static String formatQuantity(num qty) {
+    if (qty is int || qty == qty.roundToDouble()) {
+      return qty.toInt().toString();
+    }
+    return qty.toString().replaceAll(RegExp(r'\.?0+$'), '');
+  }
+
+  /// Membangun daftar tag ringkasan produk & No. SO untuk kartu riwayat penjualan.
+  static List<Map<String, dynamic>> buildTransactionSummaryTags(
+    Map<String, dynamic> itemMap,
+  ) {
+    final List<Map<String, dynamic>> tags = [];
+
+    final lawOs = (itemMap['lawQtyOs'] as num?)?.toDouble() ?? 0.0;
+    final lawNh = (itemMap['lawQtyNh'] as num?)?.toDouble() ?? 0.0;
+    final lawVal = (itemMap['lawValue'] as num?)?.toInt() ?? 0;
+    final lawSo = itemMap['lawNoSo']?.toString().trim() ?? '';
+    if (lawOs > 0 || lawNh > 0 || lawVal > 0 || lawSo.isNotEmpty) {
+      final parts = <String>[
+        'Lawrence',
+        if (lawOs > 0) 'OS: ${formatQuantity(lawOs)}',
+        if (lawNh > 0) 'NH: ${formatQuantity(lawNh)}',
+        if (lawSo.isNotEmpty) 'SO: $lawSo',
+      ];
+      tags.add({
+        'label': parts.join(' • '),
+        'color': const Color(0xFFF59E0B),
+      });
+    }
+
+    final sbVal = (itemMap['sbValue'] as num?)?.toInt() ?? 0;
+    final sbSo = itemMap['sbNoSo']?.toString().trim() ?? '';
+    if (sbVal > 0 || sbSo.isNotEmpty) {
+      final parts = <String>[
+        'Superbed',
+        if (sbSo.isNotEmpty) 'SO: $sbSo',
+      ];
+      tags.add({
+        'label': parts.join(' • '),
+        'color': const Color(0xFFEA580C),
+      });
+    }
+
+    final sofaQty = (itemMap['sofaQty'] as num?)?.toDouble() ?? 0.0;
+    final sofaVal = (itemMap['sofaValue'] as num?)?.toInt() ?? 0;
+    final sofaSo = itemMap['sofaNoSo']?.toString().trim() ?? '';
+    if (sofaQty > 0 || sofaVal > 0 || sofaSo.isNotEmpty) {
+      final parts = <String>[
+        'Sofa',
+        if (sofaQty > 0) 'Qty: ${formatQuantity(sofaQty)}',
+        if (sofaSo.isNotEmpty) 'SO: $sofaSo',
+      ];
+      tags.add({
+        'label': parts.join(' • '),
+        'color': const Color(0xFF3B82F6),
+      });
+    }
+
+    final bedVal = (itemMap['bedValue'] as num?)?.toInt() ?? 0;
+    final bedSo = itemMap['bedNoSo']?.toString().trim() ?? '';
+    if (bedVal > 0 || bedSo.isNotEmpty) {
+      final parts = <String>[
+        'Bedding',
+        if (bedSo.isNotEmpty) 'SO: $bedSo',
+      ];
+      tags.add({
+        'label': parts.join(' • '),
+        'color': const Color(0xFF8B5CF6),
+      });
+    }
+
+    return tags;
+  }
+
   @override
   State<ReportScreen> createState() => _ReportScreenState();
 }
@@ -870,12 +944,7 @@ class _ReportScreenState extends State<ReportScreen>
     return val;
   }
 
-  String _formatQty(num qty) {
-    if (qty is int || qty == qty.roundToDouble()) {
-      return qty.toInt().toString();
-    }
-    return qty.toString().replaceAll(RegExp(r'\.?0+$'), '');
-  }
+  String _formatQty(num qty) => ReportScreen.formatQuantity(qty);
 
   void _resetFormFields() {
     _formKey.currentState?.reset();
@@ -5628,10 +5697,10 @@ class _ReportScreenState extends State<ReportScreen>
                               const SizedBox(height: 4),
                               // TOTAL NILAI (Sesuai filter jenis barang atau total keseluruhan)
                               Text(
-                                formattedAmount,
+                                'Rp $formattedAmount',
                                 style: TextStyle(
                                   fontSize: 14,
-                                  fontWeight: FontWeight.w500,
+                                  fontWeight: FontWeight.w600,
                                   color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
                                 ),
                               ),
@@ -5652,6 +5721,39 @@ class _ReportScreenState extends State<ReportScreen>
                                       color: productColor,
                                     ),
                                   ),
+                                ),
+                              ] else ...[
+                                Builder(
+                                  builder: (context) {
+                                    final tags = ReportScreen.buildTransactionSummaryTags(itemMap);
+                                    if (tags.isEmpty) return const SizedBox.shrink();
+                                    return Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        children: tags.map((tag) {
+                                          final tagColor = tag['color'] as Color;
+                                          return Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                            decoration: BoxDecoration(
+                                              color: tagColor.withValues(alpha: 0.12),
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(color: tagColor.withValues(alpha: 0.3)),
+                                            ),
+                                            child: Text(
+                                              tag['label'] as String,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: tagColor,
+                                              ),
+                                            ),
+                                          );
+                                        }).toList(),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ],
                             ],
@@ -5946,24 +6048,6 @@ class _ReportScreenState extends State<ReportScreen>
         ),
         centerTitle: true,
         actions: [
-          if (isPenjualan && _tabController.index == 1)
-            Padding(
-              padding: const EdgeInsets.only(right: 4.0),
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  _tabController.animateTo(0);
-                },
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF10B981),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-              ),
-            ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Muat Ulang',
