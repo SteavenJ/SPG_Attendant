@@ -74,6 +74,7 @@ class AttendanceGraph extends StatelessWidget {
         BarChartData(
           alignment: BarChartAlignment.spaceAround,
           maxY: maxAssumed,
+          barGroups: barGroups,
           barTouchData: BarTouchData(
             enabled: true,
             touchTooltipData: BarTouchTooltipData(
