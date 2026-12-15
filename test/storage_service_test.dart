@@ -50,4 +50,34 @@ void main() {
     await storageService.setSavedEmployeeId(' 101 ');
     expect(await storageService.getSavedEmployeeId(), isNull);
   });
+
+  test('parseTimestamp and mergeExternalAttendanceEvents handle 1-digit hours and GMT formats', () async {
+    final storageService = StorageService();
+    final parsedSingleHour = StorageService.parseTimestamp('2026-12-15 8:16:27');
+    expect(parsedSingleHour, DateTime(2026, 12, 15, 8, 16, 27));
+
+    final parsedGmt = StorageService.parseTimestamp('Wed Nov 18 2026 11:04:30 GMT+0800 (Waktu Indonesia Tengah)');
+    expect(parsedGmt, DateTime(2026, 11, 18, 11, 4, 30));
+
+    await storageService.mergeExternalAttendanceEvents([
+      {
+        'timestamp': '2026-12-14 8:21:56',
+        'employeeId': '16',
+        'type': 'Clock In',
+        'address': 'Lat: -5.12, Lng: 119.41',
+      },
+      {
+        'timestamp': '2026-12-14 17:27:00',
+        'employeeId': '16',
+        'type': 'Clock Out',
+        'address': 'Lat: -5.12, Lng: 119.41',
+      },
+    ]);
+
+    final monthly = await storageService.getMonthlyAttendanceSummary('16', targetMonth: '2026-12');
+    final dec14 = monthly.dailyLogs.firstWhere((l) => l.date.day == 14);
+    expect(dec14.clockInTime, '2026-12-14 08:21:56');
+    expect(dec14.clockOutTime, '2026-12-14 17:27:00');
+    expect(dec14.hours, closeTo(9.1, 0.05));
+  });
 }

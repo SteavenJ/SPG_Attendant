@@ -173,7 +173,7 @@ class StorageService {
   static const String keyEvents = 'attendance_events';
   static const String keySavedEmployeeId = 'saved_employee_id';
 
-  // Helper untuk mem-parsing berbagai format tanggal (ISO maupun format Google Sheet)
+  // Helper untuk mem-parsing berbagai format tanggal (ISO, jam 1-digit, maupun format Google Sheet)
   static DateTime? parseTimestamp(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
     final trimmed = raw.trim();
@@ -182,10 +182,24 @@ class StorageService {
     final direct = DateTime.tryParse(trimmed);
     if (direct != null) return direct;
 
-    // 2. Format from Google Sheet: "Wed Nov 18 2026 11:04:30 GMT+0800 (Waktu Indonesia Tengah)"
+    // 2. Relaxed yyyy-M-d H:mm(:ss)? (e.g. "2026-12-15 8:16:27" from Google Sheets display)
+    final relaxedMatch = RegExp(
+      r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$',
+    ).firstMatch(trimmed);
+    if (relaxedMatch != null) {
+      final y = int.parse(relaxedMatch.group(1)!);
+      final m = int.parse(relaxedMatch.group(2)!);
+      final d = int.parse(relaxedMatch.group(3)!);
+      final hour = int.tryParse(relaxedMatch.group(4) ?? '0') ?? 0;
+      final minute = int.tryParse(relaxedMatch.group(5) ?? '0') ?? 0;
+      final second = int.tryParse(relaxedMatch.group(6) ?? '0') ?? 0;
+      return DateTime(y, m, d, hour, minute, second);
+    }
+
+    // 3. Format from Google Sheet: "Wed Nov 18 2026 11:04:30 GMT+0800 (Waktu Indonesia Tengah)"
     try {
       final clean = trimmed.replaceAll(RegExp(r'\s*\([^)]*\)$'), '').trim();
-      final parts = clean.split(' ');
+      final parts = clean.split(RegExp(r'\s+'));
       if (parts.length >= 5) {
         const monthMap = {
           'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,

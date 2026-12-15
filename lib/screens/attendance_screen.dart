@@ -250,15 +250,22 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         employeeId: empId,
         periode: _selectedMonthPeriod,
       );
+      if (!mounted || _employeeIdController.text.trim() != empId) return;
+
       if (serverData != null && serverData['status'] == 'success' && serverData['data'] is List) {
         await widget.storageService.mergeExternalAttendanceEvents(serverData['data'] as List<dynamic>);
+        if (!mounted || _employeeIdController.text.trim() != empId) return;
+
+        final updatedToday = await widget.storageService.getTodayAttendanceStatus(empId);
         final updatedWeekly = await widget.storageService.getWeeklyAttendanceSummary(empId);
         final updatedMonthly = await widget.storageService.getMonthlyAttendanceSummary(
           empId,
           targetMonth: _selectedMonthPeriod,
         );
-        if (mounted) {
+        if (mounted && _employeeIdController.text.trim() == empId) {
           setState(() {
+            _clockState = updatedToday.nextState;
+            _todayStatus = updatedToday;
             _weeklySummary = updatedWeekly;
             _weeklyHours = updatedWeekly.hoursPerDay;
             _monthlySummary = updatedMonthly;
