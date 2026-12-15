@@ -694,4 +694,185 @@ class StorageService {
       await prefs.setStringList(keyEvents, eventsList);
     }
   }
+
+  /// Merangkum status absensi hari ini seluruh SPG non-admin untuk dashboard Admin (`101`).
+  static TeamAttendanceOverview summarizeTeamAttendanceToday(
+    List<dynamic> rawEvents,
+    Map<String, String> promotorNames, {
+    DateTime? now,
+  }) {
+    final target = now ?? DateTime.now();
+    final Map<String, String> roster = {};
+    for (final entry in promotorNames.entries) {
+      final id = entry.key.trim();
+      final name = entry.value.trim();
+      if (id.isEmpty || id == '101') continue;
+      roster[id] = name.isNotEmpty ? name : 'ID $id';
+    }
+
+    final Map<String, List<Map<String, dynamic>>> eventsByEmp = {};
+    for (final raw in rawEvents) {
+      if (raw is! Map) continue;
+      final map = Map<String, dynamic>.from(raw);
+      final empId = map['employeeId']?.toString().trim() ?? '';
+      if (empId.isEmpty || empId == '101') continue;
+
+      final tsStr = map['timestamp']?.toString().trim() ?? '';
+      final dt = parseTimestamp(tsStr);
+      if (dt == null) continue;
+      if (dt.year != target.year || dt.month != target.month || dt.day != target.day) {
+        continue;
+      }
+
+      roster.putIfAbsent(empId, () => 'ID $empId');
+      eventsByEmp.putIfAbsent(empId, () => []).add({
+        'dt': dt,
+        'type': map['type']?.toString().trim() ?? '',
+        'address': map['address']?.toString().trim() ?? '',
+      });
+    }
+
+    String formatHm(DateTime dt) =>
+        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+    final List<TeamMemberAttendanceItem> items = [];
+    int activeCount = 0;
+    int completedCount = 0;
+    int absentCount = 0;
+
+    for (final entry in roster.entries) {
+      final empId = entry.key;
+      final name = entry.value;
+      final empEvents = eventsByEmp[empId];
+
+      if (empEvents == null || empEvents.isEmpty) {
+        absentCount++;
+        items.add(TeamMemberAttendanceItem(
+          employeeId: empId,
+          name: name,
+          status: TeamMemberAttendanceStatus.absent,
+        ));
+        continue;
+      }
+
+      empEvents.sort((a, b) => (a['dt'] as DateTime).compareTo(b['dt'] as DateTime));
+      DateTime? firstIn;
+      DateTime? lastOut;
+      bool isCurrentlyIn = false;
+      String? location;
+
+      for (final ev in empEvents) {
+        final type = (ev['type'] as String).toLowerCase();
+        final dt = ev['dt'] as DateTime;
+        final addr = ev['address'] as String;
+        if (type.contains('in')) {
+          firstIn ??= dt;
+          isCurrentlyIn = true;
+          if (addr.isNotEmpty) location = addr;
+        } else if (type.contains('out')) {
+          lastOut = dt;
+          isCurrentlyIn = false;
+          if (addr.isNotEmpty) location = addr;
+        }
+      }
+
+      if (firstIn == null) {
+        absentCount++;
+        items.add(TeamMemberAttendanceItem(
+          employeeId: empId,
+          name: name,
+          status: TeamMemberAttendanceStatus.absent,
+        ));
+      } else if (!isCurrentlyIn && lastOut != null) {
+        completedCount++;
+        items.add(TeamMemberAttendanceItem(
+          employeeId: empId,
+          name: name,
+          status: TeamMemberAttendanceStatus.completed,
+          clockInTime: formatHm(firstIn),
+          clockOutTime: formatHm(lastOut),
+          location: location,
+        ));
+      } else {
+        activeCount++;
+        items.add(TeamMemberAttendanceItem(
+          employeeId: empId,
+          name: name,
+          status: TeamMemberAttendanceStatus.active,
+          clockInTime: formatHm(firstIn),
+          location: location,
+        ));
+      }
+    }
+
+    int statusRank(TeamMemberAttendanceStatus s) {
+      switch (s) {
+        case TeamMemberAttendanceStatus.active:
+          return 0;
+        case TeamMemberAttendanceStatus.completed:
+          return 1;
+        case TeamMemberAttendanceStatus.absent:
+          return 2;
+      }
+    }
+
+    items.sort((a, b) {
+      final rankCmp = statusRank(a.status).compareTo(statusRank(b.status));
+      if (rankCmp != 0) return rankCmp;
+      final aNum = int.tryParse(a.employeeId);
+      final bNum = int.tryParse(b.employeeId);
+      if (aNum != null && bNum != null) return aNum.compareTo(bNum);
+      return a.employeeId.compareTo(b.employeeId);
+    });
+
+    return TeamAttendanceOverview(
+      activeCount: activeCount,
+      completedCount: completedCount,
+      absentCount: absentCount,
+      items: items,
+    );
+  }
+}
+
+enum TeamMemberAttendanceStatus { active, completed, absent }
+
+class TeamMemberAttendanceItem {
+  final String employeeId;
+  final String name;
+  final TeamMemberAttendanceStatus status;
+  final String? clockInTime;
+  final String? clockOutTime;
+  final String? location;
+
+  const TeamMemberAttendanceItem({
+    required this.employeeId,
+    required this.name,
+    required this.status,
+    this.clockInTime,
+    this.clockOutTime,
+    this.location,
+  });
+}
+
+class TeamAttendanceOverview {
+  final int activeCount;
+  final int completedCount;
+  final int absentCount;
+  final List<TeamMemberAttendanceItem> items;
+
+  const TeamAttendanceOverview({
+    required this.activeCount,
+    required this.completedCount,
+    required this.absentCount,
+    required this.items,
+  });
+
+  int get totalMembers => items.length;
+
+  factory TeamAttendanceOverview.empty() => const TeamAttendanceOverview(
+        activeCount: 0,
+        completedCount: 0,
+        absentCount: 0,
+        items: [],
+      );
 }

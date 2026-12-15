@@ -8,6 +8,7 @@ import 'package:spg_attendant/main.dart';
 import 'package:spg_attendant/services/api_service.dart';
 import 'package:spg_attendant/services/location_service.dart';
 import 'package:spg_attendant/services/storage_service.dart';
+import 'package:spg_attendant/widgets/admin_pin_dialog.dart';
 import 'package:spg_attendant/widgets/attendance_graph.dart';
 import 'package:ntp/ntp.dart';
 
@@ -97,6 +98,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   List<String> _availableMonthPeriods = [];
   String _monthlyFilterStatus = 'all'; // 'all', 'hadir', 'libur'
 
+  // Admin 101 Monitoring State
+  bool _isAdminAuthenticated = false;
+  bool _isPromptingAdminPin = false;
+  String _lastConfirmedId = '';
+  bool _isLoadingTeamOverview = false;
+  List<dynamic> _lastAdminRawEvents = [];
+  TeamAttendanceOverview _teamOverview = TeamAttendanceOverview.empty();
+  String _adminStatusFilter = 'all'; // 'all', 'active', 'completed', 'absent'
+
   @override
   void initState() {
     super.initState();
@@ -134,7 +144,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   Future<void> _loadSavedEmployeeId() async {
     final savedId = await widget.storageService.getSavedEmployeeId();
-    if (savedId != null && savedId.isNotEmpty && mounted) {
+    if (savedId != null && savedId.isNotEmpty && savedId.trim() != '101' && mounted) {
+      _lastConfirmedId = savedId.trim();
       _employeeIdController.text = savedId;
     }
     _onEmployeeIdChanged();
@@ -145,6 +156,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     if (mounted) {
       setState(() {
         _promotorNames = names;
+        if (_isAdminAuthenticated && _employeeIdController.text.trim() == '101') {
+          _teamOverview = StorageService.summarizeTeamAttendanceToday(
+            _lastAdminRawEvents,
+            _promotorNames,
+          );
+        }
       });
     }
   }
@@ -319,6 +336,25 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   Future<void> _onEmployeeIdChanged({bool reloadServer = true}) async {
     final empId = _employeeIdController.text.trim();
+    if (empId == '101') {
+      if (!_isAdminAuthenticated) {
+        await _promptAdminPin();
+        return;
+      }
+      _lastConfirmedId = '101';
+      if (reloadServer) {
+        _fetchAdminTeamOverview();
+      }
+      return;
+    }
+
+    if (_isAdminAuthenticated) {
+      setState(() {
+        _isAdminAuthenticated = false;
+      });
+    }
+    _lastConfirmedId = empId;
+
     if (empId.isNotEmpty) {
       await widget.storageService.setSavedEmployeeId(empId);
     }
@@ -341,6 +377,72 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     if (reloadServer && empId.isNotEmpty) {
       _fetchServerAttendanceHistory(empId);
+    }
+  }
+
+  Future<void> _promptAdminPin() async {
+    if (_isPromptingAdminPin || !mounted) return;
+    _isPromptingAdminPin = true;
+
+    final bool? verified = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const AdminPinDialog(correctPin: AdminPinDialog.adminPin),
+    );
+
+    _isPromptingAdminPin = false;
+    if (!mounted) return;
+
+    if (verified == true) {
+      setState(() {
+        _isAdminAuthenticated = true;
+        _lastConfirmedId = '101';
+      });
+      _fetchAdminTeamOverview();
+    } else {
+      final fallback = _lastConfirmedId == '101' ? '' : _lastConfirmedId;
+      setState(() {
+        _isAdminAuthenticated = false;
+        _employeeIdController.text = fallback;
+      });
+      if (fallback.isNotEmpty) {
+        await _onEmployeeIdChanged(reloadServer: false);
+      }
+    }
+  }
+
+  Future<void> _fetchAdminTeamOverview() async {
+    if (!mounted || !_isAdminAuthenticated) return;
+    setState(() {
+      _isLoadingTeamOverview = true;
+    });
+    try {
+      final currPeriod = DateFormat('yyyy-MM').format(DateTime.now());
+      final serverData = await widget.apiService.fetchAttendanceHistory(
+        employeeId: '101',
+        periode: currPeriod,
+      );
+      if (!mounted || !_isAdminAuthenticated) return;
+      final rawList = (serverData != null &&
+              serverData['status'] == 'success' &&
+              serverData['data'] is List)
+          ? serverData['data'] as List<dynamic>
+          : <dynamic>[];
+      _lastAdminRawEvents = rawList;
+      final overview = StorageService.summarizeTeamAttendanceToday(
+        rawList,
+        _promotorNames,
+      );
+      setState(() {
+        _teamOverview = overview;
+        _isLoadingTeamOverview = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLoadingTeamOverview = false;
+        });
+      }
     }
   }
 
@@ -628,10 +730,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               _buildInputField(cardColor, textColor, subTextColor).animate().fade(delay: 400.ms).slideY(begin: 0.1),
               const SizedBox(height: 32),
               
-              _buildActionButton().animate().fade(delay: 500.ms).scale(begin: const Offset(0.9, 0.9)),
-              const SizedBox(height: 24),
-              
-              _buildTodayShiftCard(cardColor, textColor, subTextColor).animate().fade(delay: 550.ms).slideY(begin: 0.1),
+              if (_isAdminAuthenticated && _employeeIdController.text.trim() == '101')
+                _buildAdminAttendanceMonitoringCard(cardColor, textColor, subTextColor).animate().fade(delay: 550.ms).slideY(begin: 0.1)
+              else ...[
+                _buildActionButton().animate().fade(delay: 500.ms).scale(begin: const Offset(0.9, 0.9)),
+                const SizedBox(height: 24),
+                _buildTodayShiftCard(cardColor, textColor, subTextColor).animate().fade(delay: 550.ms).slideY(begin: 0.1),
+              ],
               const SizedBox(height: 28),
 
               // Segmented Toggle: Mingguan vs Bulanan
@@ -870,6 +975,328 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildAdminAttendanceMonitoringCard(
+    Color cardColor,
+    Color textColor,
+    Color subTextColor,
+  ) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final todayLabel = DateFormat('dd MMM yyyy').format(DateTime.now());
+    final overview = _teamOverview;
+
+    final filteredItems = overview.items.where((item) {
+      if (_adminStatusFilter == 'active') {
+        return item.status == TeamMemberAttendanceStatus.active;
+      }
+      if (_adminStatusFilter == 'completed') {
+        return item.status == TeamMemberAttendanceStatus.completed;
+      }
+      if (_adminStatusFilter == 'absent') {
+        return item.status == TeamMemberAttendanceStatus.absent;
+      }
+      return true;
+    }).toList();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+          width: 1.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? Colors.black54 : Colors.black.withValues(alpha: 0.04),
+            blurRadius: 15,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'MODE ADMIN',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFD97706),
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          todayLabel,
+                          style: TextStyle(fontSize: 11.5, color: subTextColor),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Monitoring Absensi Tim',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.bold,
+                        color: textColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Muat ulang data tim',
+                onPressed: _isLoadingTeamOverview ? null : _fetchAdminTeamOverview,
+                icon: _isLoadingTeamOverview
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              _buildAdminKpiTile(
+                label: 'Sedang Aktif',
+                count: overview.activeCount,
+                color: const Color(0xFF10B981),
+                isDark: isDark,
+              ),
+              const SizedBox(width: 8),
+              _buildAdminKpiTile(
+                label: 'Selesai',
+                count: overview.completedCount,
+                color: const Color(0xFF2563EB),
+                isDark: isDark,
+              ),
+              const SizedBox(width: 8),
+              _buildAdminKpiTile(
+                label: 'Belum Absen',
+                count: overview.absentCount,
+                color: const Color(0xFFF59E0B),
+                isDark: isDark,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildAdminFilterChip('all', 'Semua (${overview.totalMembers})', isDark, textColor),
+                const SizedBox(width: 8),
+                _buildAdminFilterChip('active', 'Aktif (${overview.activeCount})', isDark, textColor),
+                const SizedBox(width: 8),
+                _buildAdminFilterChip('completed', 'Selesai (${overview.completedCount})', isDark, textColor),
+                const SizedBox(width: 8),
+                _buildAdminFilterChip('absent', 'Belum Absen (${overview.absentCount})', isDark, textColor),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (filteredItems.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                'Tidak ada SPG pada kategori ini.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: subTextColor),
+              ),
+            )
+          else
+            Column(
+              children: filteredItems.map((item) {
+                Color badgeColor;
+                String statusText;
+                switch (item.status) {
+                  case TeamMemberAttendanceStatus.active:
+                    badgeColor = const Color(0xFF10B981);
+                    statusText = 'Aktif • Masuk ${item.clockInTime ?? '-'}';
+                    break;
+                  case TeamMemberAttendanceStatus.completed:
+                    badgeColor = const Color(0xFF2563EB);
+                    statusText = 'Selesai • ${item.clockInTime ?? '-'} - ${item.clockOutTime ?? '-'}';
+                    break;
+                  case TeamMemberAttendanceStatus.absent:
+                    badgeColor = const Color(0xFFF59E0B);
+                    statusText = 'Belum Absen';
+                    break;
+                }
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isDark ? Colors.white10 : Colors.grey.shade200,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          item.employeeId,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: badgeColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.name,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: textColor,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (item.location != null && item.location!.isNotEmpty)
+                              Text(
+                                item.location!,
+                                style: TextStyle(fontSize: 11, color: subTextColor),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          statusText,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: badgeColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdminKpiTile({
+    required String label,
+    required int count,
+    required Color color,
+    required bool isDark,
+  }) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: isDark ? 0.15 : 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              '$count',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAdminFilterChip(
+    String keyVal,
+    String label,
+    bool isDark,
+    Color textColor,
+  ) {
+    final bool selected = _adminStatusFilter == keyVal;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+          color: selected ? Colors.white : textColor,
+        ),
+      ),
+      selected: selected,
+      selectedColor: const Color(0xFF2563EB),
+      backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+      side: BorderSide.none,
+      onSelected: (_) {
+        setState(() {
+          _adminStatusFilter = keyVal;
+        });
+      },
     );
   }
 
