@@ -124,4 +124,55 @@ void main() {
 
     expect(find.text('Attendance recorded!'), findsOneWidget);
   });
+
+  testWidgets('blocks Clock In and shows dialog when location permission is permanently denied', (WidgetTester tester) async {
+    when(() => mockLocationService.getCurrentAddress())
+        .thenAnswer((_) async => LocationService.errPermissionPermanentlyDenied);
+
+    await tester.pumpWidget(createWidgetUnderTest());
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '123');
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('CLOCK IN'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('CLOCK IN'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+
+    verifyNever(() => mockApiService.recordAttendance(
+      timestamp: any(named: 'timestamp'),
+      employeeId: any(named: 'employeeId'),
+      type: any(named: 'type'),
+      address: any(named: 'address'),
+    ));
+    expect(find.text('Location Permission Blocked'), findsOneWidget);
+  });
+
+  testWidgets('retries fetching location and blocks Clock In if location remains unavailable', (WidgetTester tester) async {
+    when(() => mockLocationService.getCurrentAddress())
+        .thenAnswer((_) async => LocationService.errTimeout);
+
+    await tester.pumpWidget(createWidgetUnderTest());
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '123');
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('CLOCK IN'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('CLOCK IN'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+
+    verify(() => mockLocationService.getCurrentAddress()).called(greaterThanOrEqualTo(2));
+    verifyNever(() => mockApiService.recordAttendance(
+      timestamp: any(named: 'timestamp'),
+      employeeId: any(named: 'employeeId'),
+      type: any(named: 'type'),
+      address: any(named: 'address'),
+    ));
+    expect(find.text('Location Not Detected'), findsOneWidget);
+  });
 }

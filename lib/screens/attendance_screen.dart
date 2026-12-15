@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -28,8 +29,11 @@ class AttendanceScreen extends StatefulWidget {
   State<AttendanceScreen> createState() => _AttendanceScreenState();
 }
 
-class _AttendanceScreenState extends State<AttendanceScreen> {
-  String _currentAddress = 'Fetching location...';
+class _AttendanceScreenState extends State<AttendanceScreen>
+    with WidgetsBindingObserver {
+  String _currentAddress = LocationService.fetchingPlaceholder;
+  bool _isFetchingLocation = false;
+  Future<String>? _inFlightLocationFuture;
   String _currentTime = '';
   String _currentGreeting = 'Morning';
   final TextEditingController _employeeIdController = TextEditingController();
@@ -51,6 +55,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initMonthPeriods();
     _syncNetworkTime();
     _updateTime();
@@ -60,6 +65,15 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     _fetchLocation();
     _fetchPromotors();
     _loadSavedEmployeeId();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !_isFetchingLocation &&
+        !LocationService.isLocationValid(_currentAddress)) {
+      _fetchLocation();
+    }
   }
 
   void _initMonthPeriods() {
@@ -162,6 +176,11 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       'Clock Out Time': 'Jam Pulang',
       'Work Duration Today': 'Durasi Hari Ini',
       'Location': 'Lokasi',
+      'Location services are disabled.': 'GPS / Layanan lokasi perangkat nonaktif.',
+      'Location permissions are denied.': 'Izin akses lokasi ditolak.',
+      'Location permissions are permanently denied.': 'Izin akses lokasi diblokir permanen.',
+      'Location request timed out.': 'Waktu pencarian lokasi habis. Coba muat ulang.',
+      'Unable to retrieve location.': 'Gagal mengambil lokasi. Pastikan GPS aktif.',
       'Total Weekly Hours': 'Total Jam Minggu Ini',
       'Days Present': 'Hari Masuk',
       'Daily Average': 'Rata-rata Harian',
@@ -208,12 +227,48 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     return rawTs;
   }
 
-  Future<void> _fetchLocation() async {
-    final address = await widget.locationService.getCurrentAddress();
+  Future<String> _fetchLocation() {
+    if (_inFlightLocationFuture != null) {
+      return _inFlightLocationFuture!;
+    }
+
+    final future = _runFetchLocation();
+    _inFlightLocationFuture = future;
+    return future;
+  }
+
+  Future<String> _runFetchLocation() async {
     if (mounted) {
       setState(() {
-        _currentAddress = address;
+        _isFetchingLocation = true;
+        if (!LocationService.isLocationValid(_currentAddress)) {
+          _currentAddress = LocationService.fetchingPlaceholder;
+        }
       });
+    }
+
+    try {
+      final address = await widget.locationService.getCurrentAddress();
+      if (mounted) {
+        setState(() {
+          _currentAddress = address;
+        });
+      }
+      return address;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _currentAddress = LocationService.errUnavailable;
+        });
+      }
+      return LocationService.errUnavailable;
+    } finally {
+      _inFlightLocationFuture = null;
+      if (mounted) {
+        setState(() {
+          _isFetchingLocation = false;
+        });
+      }
     }
   }
 
@@ -296,9 +351,104 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _employeeIdController.dispose();
     super.dispose();
+  }
+
+  Future<void> _showLocationBlockedDialog(String address) async {
+    if (!mounted) return;
+    final issue = LocationService.getIssueType(address) ?? LocationIssueType.timeoutOrFailed;
+    final bool isIndo = MyApp.of(context)?.isIndonesian ?? false;
+
+    String title;
+    String body;
+    bool canOpenSettings = false;
+    bool openLocationSettingsInstead = false;
+
+    switch (issue) {
+      case LocationIssueType.serviceDisabled:
+        title = isIndo ? 'GPS / Lokasi Nonaktif' : 'Location Services Disabled';
+        body = isIndo
+            ? 'Aktifkan GPS / Lokasi pada perangkat Anda terlebih dahulu sebelum melakukan absensi.'
+            : 'Please enable GPS / Location Services on your device before clocking in or out.';
+        canOpenSettings = !kIsWeb;
+        openLocationSettingsInstead = true;
+        break;
+      case LocationIssueType.permissionDeniedForever:
+        title = isIndo ? 'Izin Lokasi Diblokir Permanen' : 'Location Permission Blocked';
+        body = kIsWeb
+            ? (isIndo
+                ? 'Akses lokasi diblokir oleh browser Anda.\n\nCara mengaktifkan:\n1. Ketuk ikon gembok / pengaturan situs di sebelah kiri alamat URL browser.\n2. Ubah izin Lokasi (Location) menjadi Izinkan (Allow).\n3. Ketuk tombol "Coba Ambil Lokasi Lagi" di bawah.'
+                : 'Location permission is blocked in your browser.\n\nTap the lock/site settings icon next to the URL bar, set Location to Allow, then tap Retry below.')
+            : (isIndo
+                ? 'Akses lokasi ditolak permanen di perangkat.\n\nBuka Pengaturan Aplikasi > Izin > Lokasi, lalu pilih "Izinkan saat aplikasi digunakan", kemudian kembali ke aplikasi.'
+                : 'Location permission is permanently denied. Open App Settings > Permissions > Location and allow location access.');
+        canOpenSettings = !kIsWeb;
+        break;
+      case LocationIssueType.permissionDenied:
+        title = isIndo ? 'Izin Lokasi Ditolak' : 'Location Permission Denied';
+        body = isIndo
+            ? 'Aplikasi memerlukan izin akses lokasi untuk mencatat tempat kerja saat Clock In/Out. Ketuk "Coba Ambil Lokasi Lagi" lalu pilih Izinkan.'
+            : 'Location access is required to record your work location. Tap Retry and choose Allow.';
+        break;
+      case LocationIssueType.pending:
+      case LocationIssueType.timeoutOrFailed:
+        title = isIndo ? 'Lokasi Belum Terdeteksi' : 'Location Not Detected';
+        body = isIndo
+            ? 'Sinyal GPS belum berhasil ditemukan. Pastikan GPS aktif dan coba pindah ke area dengan sinyal lebih baik, lalu ketuk "Coba Ambil Lokasi Lagi".'
+            : 'Unable to determine your location yet. Please ensure GPS is enabled and try again.';
+        break;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.location_off_rounded, color: Colors.redAccent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          body,
+          style: const TextStyle(fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(isIndo ? 'Tutup' : 'Close'),
+          ),
+          if (canOpenSettings)
+            OutlinedButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                if (openLocationSettingsInstead) {
+                  await widget.locationService.openLocationSettings();
+                } else {
+                  await widget.locationService.openAppSettings();
+                }
+              },
+              child: Text(isIndo ? 'Buka Pengaturan' : 'Open Settings'),
+            ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _fetchLocation();
+            },
+            child: Text(isIndo ? 'Coba Ambil Lokasi Lagi' : 'Retry Location'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _handleClock() async {
@@ -321,11 +471,32 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       _isLoading = true;
     });
 
+    // Tunggu jika pencarian lokasi sedang berjalan, atau coba ulang jika lokasi belum valid
+    if (_inFlightLocationFuture != null) {
+      await _inFlightLocationFuture;
+    }
+    if (!LocationService.isLocationValid(_currentAddress)) {
+      await _fetchLocation();
+    }
+
+    if (!mounted) return;
+
+    // Blokir Clock In/Out bila lokasi tetap belum valid (mencegah "Fetching location..." / "Denied" masuk Sheet)
+    if (!LocationService.isLocationValid(_currentAddress)) {
+      setState(() {
+        _isLoading = false;
+      });
+      await _showLocationBlockedDialog(_currentAddress);
+      return;
+    }
+
+    final verifiedAddress = _currentAddress;
+
     final success = await widget.apiService.recordAttendance(
       timestamp: _currentTime,
       employeeId: empId,
       type: _clockState,
-      address: _currentAddress,
+      address: verifiedAddress,
     );
 
     if (success) {
@@ -333,7 +504,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         _currentTime,
         empId,
         _clockState,
-        address: _currentAddress,
+        address: verifiedAddress,
       );
       await _onEmployeeIdChanged(); // Refresh state
     }
@@ -471,35 +642,93 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   }
 
   Widget _buildLocationCard(Color cardColor, Color textColor, Color subTextColor) {
-    bool isDark = Theme.of(context).brightness == Brightness.dark;
-    
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool isValid = LocationService.isLocationValid(_currentAddress);
+    final bool hasError = !_isFetchingLocation && !isValid;
+
+    final Color iconColor = isValid
+        ? const Color(0xFF10B981)
+        : (hasError ? Colors.redAccent : Theme.of(context).colorScheme.primary);
+
+    final String displayAddress = _currentAddress == LocationService.fetchingPlaceholder
+        ? _t('Fetching location...')
+        : _t(_currentAddress);
+
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: cardColor,
         borderRadius: BorderRadius.circular(20),
+        border: hasError
+            ? Border.all(color: Colors.redAccent.withValues(alpha: 0.5), width: 1.2)
+            : null,
         boxShadow: [
-          BoxShadow(color: isDark ? Colors.black54 : Colors.black.withValues(alpha: 0.03), blurRadius: 15, offset: const Offset(0, 5)),
+          BoxShadow(
+            color: isDark ? Colors.black54 : Colors.black.withValues(alpha: 0.03),
+            blurRadius: 15,
+            offset: const Offset(0, 5),
+          ),
         ],
       ),
       child: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.1), shape: BoxShape.circle),
-            child: const Icon(Icons.location_on, color: Colors.redAccent),
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+            ),
+            child: _isFetchingLocation
+                ? SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: iconColor,
+                    ),
+                  )
+                : Icon(
+                    hasError ? Icons.location_off_rounded : Icons.location_on,
+                    color: iconColor,
+                  ),
           ),
           const SizedBox(width: 16),
           Expanded(
-            child: Text(
-              _currentAddress == 'Fetching location...' ? _t('Fetching location...') : _currentAddress,
-              style: TextStyle(fontSize: 14, color: subTextColor, height: 1.5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayAddress,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: hasError ? Colors.redAccent : subTextColor,
+                    fontWeight: hasError ? FontWeight.w600 : FontWeight.normal,
+                    height: 1.45,
+                  ),
+                ),
+                if (hasError) ...[
+                  const SizedBox(height: 6),
+                  GestureDetector(
+                    onTap: () => _showLocationBlockedDialog(_currentAddress),
+                    child: Text(
+                      (MyApp.of(context)?.isIndonesian ?? false)
+                          ? 'Ketuk untuk lihat panduan aktifkan lokasi →'
+                          : 'Tap for location permission guide →',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           IconButton(
             icon: Icon(Icons.refresh, color: Theme.of(context).colorScheme.primary),
-            onPressed: _fetchLocation,
-          )
+            onPressed: _isFetchingLocation ? null : _fetchLocation,
+          ),
         ],
       ),
     );
