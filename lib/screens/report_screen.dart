@@ -169,6 +169,117 @@ class ReportScreen extends StatefulWidget {
     return fields.any((f) => f.toLowerCase().contains(q));
   }
 
+  static String _formatRpStatic(num value) {
+    final formatted = NumberFormat.currency(
+      locale: 'id_ID',
+      symbol: '',
+      decimalDigits: 0,
+    ).format(value).trim();
+    return 'Rp $formatted';
+  }
+
+  static String _escapeCsvCell(String value) {
+    if (value.contains(',') || value.contains('"') || value.contains('\n')) {
+      return '"${value.replaceAll('"', '""')}"';
+    }
+    return value;
+  }
+
+  /// Membuat ringkasan transaksi siap kirim ke WhatsApp.
+  static String formatWhatsAppTransactionSummary(Map<String, dynamic> item) {
+    final empId = (item['id'] ?? item['employeeId'] ?? '').toString().trim();
+    final nama = (item['nama'] ?? 'SPG').toString().trim().toUpperCase();
+    final toko = (item['toko'] ?? '').toString().trim();
+    final tanggal = (item['tanggal'] ?? item['timestamp'] ?? '').toString().trim();
+
+    final lawOs = (item['lawQtyOs'] as num?)?.toDouble() ?? 0.0;
+    final lawNh = (item['lawQtyNh'] as num?)?.toDouble() ?? 0.0;
+    final lawVal = (item['lawValue'] as num?)?.toInt() ?? 0;
+    final lawSo = (item['lawNoSo'] ?? '').toString().trim();
+
+    final sbVal = (item['sbValue'] as num?)?.toInt() ?? 0;
+    final sbSo = (item['sbNoSo'] ?? '').toString().trim();
+
+    final sofaQty = (item['sofaQty'] as num?)?.toDouble() ?? 0.0;
+    final sofaVal = (item['sofaValue'] as num?)?.toInt() ?? 0;
+    final sofaSo = (item['sofaNoSo'] ?? '').toString().trim();
+
+    final bedVal = (item['bedValue'] as num?)?.toInt() ?? 0;
+    final bedSo = (item['bedNoSo'] ?? '').toString().trim();
+
+    final total = (item['total'] as num?)?.toInt() ??
+        (lawVal + sbVal + sofaVal + bedVal);
+
+    final lines = <String>[
+      '*LAPORAN PENJUALAN SPG*',
+      'Nama: $nama${empId.isNotEmpty ? ' (ID $empId)' : ''}',
+      if (toko.isNotEmpty) 'Toko: $toko',
+      if (tanggal.isNotEmpty) 'Tanggal: $tanggal',
+      '',
+    ];
+
+    if (lawOs > 0 || lawNh > 0 || lawVal > 0 || lawSo.isNotEmpty) {
+      final meta = <String>[
+        if (lawOs > 0) 'OS: ${formatQuantity(lawOs)}',
+        if (lawNh > 0) 'NH: ${formatQuantity(lawNh)}',
+        if (lawSo.isNotEmpty) 'No SO: $lawSo',
+      ];
+      lines.add('- Lawrence: ${_formatRpStatic(lawVal)}${meta.isNotEmpty ? ' (${meta.join(' | ')})' : ''}');
+    }
+    if (sbVal > 0 || sbSo.isNotEmpty) {
+      lines.add('- Superbed: ${_formatRpStatic(sbVal)}${sbSo.isNotEmpty ? ' (No SO: $sbSo)' : ''}');
+    }
+    if (sofaQty > 0 || sofaVal > 0 || sofaSo.isNotEmpty) {
+      final meta = <String>[
+        if (sofaQty > 0) 'Qty: ${formatQuantity(sofaQty)}',
+        if (sofaSo.isNotEmpty) 'No SO: $sofaSo',
+      ];
+      lines.add('- Sofa: ${_formatRpStatic(sofaVal)}${meta.isNotEmpty ? ' (${meta.join(' | ')})' : ''}');
+    }
+    if (bedVal > 0 || bedSo.isNotEmpty) {
+      lines.add('- Bedding: ${_formatRpStatic(bedVal)}${bedSo.isNotEmpty ? ' (No SO: $bedSo)' : ''}');
+    }
+
+    lines.add('');
+    lines.add('*Total Penjualan: ${_formatRpStatic(total)}*');
+    return lines.join('\n');
+  }
+
+  /// Menghasilkan CSV rekap insentif SPG (Admin) yang aman terhadap karakter koma/kutip.
+  static String formatAdminIncentiveCsv(
+    List<Map<String, dynamic>> rows,
+    String periode,
+  ) {
+    final buf = StringBuffer();
+    buf.writeln(
+      'Rank,ID SPG,Nama SPG,Toko,Transaksi,Omset (Rp),Pencapaian Toko (%),Rate Value (%),Insentif Value (Rp),Qty OS,Qty NH,Qty Sofa,Insentif Qty (Rp),Total Insentif (Rp)',
+    );
+    for (int i = 0; i < rows.length; i++) {
+      final r = rows[i];
+      final rate = (r['rate'] as num?)?.toDouble() ?? 0.0;
+      final rateStr = rate == rate.roundToDouble() ? rate.toInt().toString() : rate.toString();
+      final storePct = ((r['storePct'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(1);
+      final cells = [
+        '${i + 1}',
+        _escapeCsvCell((r['empId'] ?? '').toString()),
+        _escapeCsvCell((r['name'] ?? '').toString()),
+        _escapeCsvCell((r['toko'] ?? '').toString()),
+        '${r['txCount'] ?? 0}',
+        '${r['salesAmount'] ?? 0}',
+        storePct,
+        rateStr,
+        '${r['valueIncentiveRp'] ?? 0}',
+        formatQuantity((r['lawOs'] as num?) ?? 0),
+        formatQuantity((r['lawNh'] as num?) ?? 0),
+        formatQuantity((r['sofa'] as num?) ?? 0),
+        '${r['qtyIncentiveRp'] ?? 0}',
+        '${r['totalIncentiveRp'] ?? 0}',
+      ];
+      buf.writeln(cells.join(','));
+    }
+    return buf.toString();
+  }
+
   /// Membangun daftar tag ringkasan produk & No. SO untuk kartu riwayat penjualan.
   static List<Map<String, dynamic>> buildTransactionSummaryTags(
     Map<String, dynamic> itemMap,
@@ -2760,6 +2871,65 @@ class _ReportScreenState extends State<ReportScreen>
     );
   }
 
+  void _showAdminCsvExportDialog(List<Map<String, dynamic>> rows, String periode) {
+    final csv = ReportScreen.formatAdminIncentiveCsv(rows, periode);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.table_chart_outlined, color: Color(0xFF10B981)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Export CSV Insentif ($periode)',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              csv,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Tutup'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: csv));
+              if (!ctx.mounted) return;
+              Navigator.of(ctx).pop();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Data CSV rekap insentif disalin ke clipboard!'),
+                    backgroundColor: Color(0xFF10B981),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Salin CSV'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAdminIncentiveBody({
     required bool isDark,
     required String periode,
@@ -2824,21 +2994,42 @@ class _ReportScreenState extends State<ReportScreen>
                   ),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
-                ),
-                child: Text(
-                  '$qualifiedCount / ${rows.length} Lolos Tier ≥50%',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF10B981),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+                    ),
+                    child: Text(
+                      '$qualifiedCount / ${rows.length} Lolos Tier ≥50%',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF10B981),
+                      ),
+                    ),
                   ),
-                ),
+                  if (rows.isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () => _showAdminCsvExportDialog(rows, periode),
+                      icon: const Icon(Icons.download_rounded, size: 15),
+                      label: const Text('Export CSV', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF10B981),
+                        side: BorderSide(color: const Color(0xFF10B981).withValues(alpha: 0.5)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -4559,6 +4750,42 @@ class _ReportScreenState extends State<ReportScreen>
                       ),
                     ),
 
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final nav = Navigator.of(ctx);
+                        final messenger = ScaffoldMessenger.of(this.context);
+                        final waText = ReportScreen.formatWhatsAppTransactionSummary(item);
+                        await Clipboard.setData(ClipboardData(text: waText));
+                        if (!mounted) return;
+                        nav.pop();
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('Rekap WhatsApp disalin ke clipboard!'),
+                            backgroundColor: Color(0xFF10B981),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 17, color: Color(0xFF10B981)),
+                      label: const Text(
+                        'Salin Rekap WA',
+                        style: TextStyle(
+                          color: Color(0xFF10B981),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: const Color(0xFF10B981).withValues(alpha: 0.5)),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       if (canEdit) ...[
