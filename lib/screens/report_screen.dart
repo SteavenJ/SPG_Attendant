@@ -93,6 +93,82 @@ class ReportScreen extends StatefulWidget {
     };
   }
 
+  /// Memecah string Nomor SO (dipisah koma/titik koma/baris baru) menjadi token bersih.
+  static List<String> extractSoTokens(String? rawNoSo) {
+    if (rawNoSo == null) return [];
+    final trimmed = rawNoSo.trim();
+    if (trimmed.isEmpty ||
+        trimmed == '-' ||
+        trimmed == '0' ||
+        trimmed.toLowerCase() == 'null') {
+      return [];
+    }
+    return trimmed
+        .split(RegExp(r'[,;\n&]+'))
+        .map((s) => s.trim())
+        .where((s) =>
+            s.isNotEmpty &&
+            s != '-' &&
+            s != '0' &&
+            s.toLowerCase() != 'null')
+        .toList();
+  }
+
+  /// Mendeteksi Nomor SO yang sudah pernah tercatat pada riwayat transaksi.
+  static List<String> findDuplicateSoNumbers(
+    List<dynamic> historyList, {
+    required String lawNoSo,
+    required String sbNoSo,
+    required String sofaNoSo,
+    required String bedNoSo,
+  }) {
+    final Set<String> existingUpper = {};
+    for (final raw in historyList) {
+      if (raw is! Map) continue;
+      for (final field in const ['lawNoSo', 'sbNoSo', 'sofaNoSo', 'bedNoSo']) {
+        for (final token in extractSoTokens(raw[field]?.toString())) {
+          existingUpper.add(token.toUpperCase());
+        }
+      }
+    }
+    if (existingUpper.isEmpty) return [];
+
+    final List<String> duplicates = [];
+    final Set<String> seenDupUpper = {};
+    for (final input in [lawNoSo, sbNoSo, sofaNoSo, bedNoSo]) {
+      for (final token in extractSoTokens(input)) {
+        final upper = token.toUpperCase();
+        if (existingUpper.contains(upper) && !seenDupUpper.contains(upper)) {
+          seenDupUpper.add(upper);
+          duplicates.add(token);
+        }
+      }
+    }
+    return duplicates;
+  }
+
+  /// Mencocokkan query pencarian terhadap No. SO, nama SPG, toko, tanggal, atau nilai.
+  static bool matchesSearchQuery(Map<String, dynamic> itemMap, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final total = (itemMap['total'] as num?)?.toInt() ??
+        (((itemMap['lawValue'] as num?)?.toInt() ?? 0) +
+            ((itemMap['sbValue'] as num?)?.toInt() ?? 0) +
+            ((itemMap['sofaValue'] as num?)?.toInt() ?? 0) +
+            ((itemMap['bedValue'] as num?)?.toInt() ?? 0));
+    final fields = [
+      itemMap['lawNoSo']?.toString() ?? '',
+      itemMap['sbNoSo']?.toString() ?? '',
+      itemMap['sofaNoSo']?.toString() ?? '',
+      itemMap['bedNoSo']?.toString() ?? '',
+      itemMap['nama']?.toString() ?? '',
+      itemMap['toko']?.toString() ?? '',
+      itemMap['tanggal']?.toString() ?? '',
+      total.toString(),
+    ];
+    return fields.any((f) => f.toLowerCase().contains(q));
+  }
+
   /// Membangun daftar tag ringkasan produk & No. SO untuk kartu riwayat penjualan.
   static List<Map<String, dynamic>> buildTransactionSummaryTags(
     Map<String, dynamic> itemMap,
@@ -221,6 +297,8 @@ class _ReportScreenState extends State<ReportScreen>
   String? _selectedFilterDate;
   String? _selectedFilterPeriod;
   String? _selectedFilterProduct;
+  final _historySearchController = TextEditingController();
+  String _historySearchQuery = '';
   List<String> _availablePeriods = [];
   bool _isAdminHistory = false;
 
@@ -324,19 +402,7 @@ class _ReportScreenState extends State<ReportScreen>
   }
 
   /// Menghitung jumlah unit berdasarkan nomor SO (1 SO = 1 unit).
-  int _countSoUnits(String? rawNoSo) {
-    if (rawNoSo == null) return 0;
-    final trimmed = rawNoSo.trim();
-    if (trimmed.isEmpty || trimmed == '-' || trimmed == '0' || trimmed.toLowerCase() == 'null') {
-      return 0;
-    }
-    final parts = trimmed
-        .split(RegExp(r'[,;\n&]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty && s != '-' && s != '0' && s.toLowerCase() != 'null')
-        .toList();
-    return parts.length;
-  }
+  int _countSoUnits(String? rawNoSo) => ReportScreen.extractSoTokens(rawNoSo).length;
 
   bool _isItemInMonth(Map<String, dynamic> itemMap, String targetMonth) {
     final itemPeriode = itemMap['periode']?.toString().trim() ?? '';
@@ -755,7 +821,8 @@ class _ReportScreenState extends State<ReportScreen>
   void _applyLocalProductFilter() {
     final filtered = _rawSalesHistory.where((item) {
       final itemMap = Map<String, dynamic>.from(item as Map);
-      return _matchesProductFilter(itemMap, _selectedFilterProduct);
+      return _matchesProductFilter(itemMap, _selectedFilterProduct) &&
+          ReportScreen.matchesSearchQuery(itemMap, _historySearchQuery);
     }).toList();
 
     int calculatedTotal = 0;
@@ -779,7 +846,8 @@ class _ReportScreenState extends State<ReportScreen>
     return (_selectedFilterPeriod != null && _selectedFilterPeriod != currentMonth) ||
         _selectedFilterStore != null ||
         _selectedFilterDate != null ||
-        _selectedFilterProduct != null;
+        _selectedFilterProduct != null ||
+        _historySearchQuery.trim().isNotEmpty;
   }
 
   String _formatIndonesianPeriod(String period) {
@@ -947,6 +1015,7 @@ class _ReportScreenState extends State<ReportScreen>
 
     _bedValueController.dispose();
     _bedNoSoController.dispose();
+    _historySearchController.dispose();
 
     super.dispose();
   }
@@ -1024,6 +1093,55 @@ class _ReportScreenState extends State<ReportScreen>
         const SnackBar(content: Text('Harap masukkan minimal satu data penjualan (Qty / Nilai Penjualan)!')),
       );
       return;
+    }
+
+    // Cek potensi duplikasi Nomor SO di bulan berjalan / riwayat yang sudah termuat
+    final combinedHistory = [..._currentMonthSalesList, ..._rawSalesHistory];
+    final duplicateSos = ReportScreen.findDuplicateSoNumbers(
+      combinedHistory,
+      lawNoSo: lawNoSo,
+      sbNoSo: sbNoSo,
+      sofaNoSo: sofaNoSo,
+      bedNoSo: bedNoSo,
+    );
+    if (duplicateSos.isNotEmpty) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Color(0xFFF59E0B)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Nomor SO Sudah Pernah Dicatat',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Nomor SO berikut sudah ditemukan di riwayat bulan ini:\n\n• ${duplicateSos.join(', ')}\n\nApakah Anda yakin ingin tetap mengirim laporan ini?',
+            style: const TextStyle(fontSize: 13.5, height: 1.45),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Periksa Lagi'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFF59E0B),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Tetap Kirim'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
     }
 
     setState(() {
@@ -5307,6 +5425,8 @@ class _ReportScreenState extends State<ReportScreen>
                             _selectedFilterStore = null;
                             _selectedFilterDate = null;
                             _selectedFilterProduct = null;
+                            _historySearchController.clear();
+                            _historySearchQuery = '';
                           });
                           _loadSalesHistory(showSpinner: true);
                         },
@@ -5510,6 +5630,37 @@ class _ReportScreenState extends State<ReportScreen>
                     ],
                   ),
                 ],
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('sales_search_field'),
+                  controller: _historySearchController,
+                  onChanged: (val) {
+                    setState(() {
+                      _historySearchQuery = val;
+                      _applyLocalProductFilter();
+                    });
+                  },
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    hintText: 'Cari No. SO, nama SPG, atau nominal...',
+                    hintStyle: const TextStyle(fontSize: 12.5),
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: _historySearchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () {
+                              _historySearchController.clear();
+                              setState(() {
+                                _historySearchQuery = '';
+                                _applyLocalProductFilter();
+                              });
+                            },
+                          )
+                        : null,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
                 const SizedBox(height: 10),
                 const Divider(height: 1),
                 const SizedBox(height: 8),
